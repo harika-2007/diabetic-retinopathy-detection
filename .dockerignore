@@ -1,0 +1,14 @@
+.git
+.venv
+.claude
+__pycache__
+*.pyc
+data
+logs
+notebooks
+tests
+assets
+docs
+models/*
+!models/best_model.pt
+results/predictions

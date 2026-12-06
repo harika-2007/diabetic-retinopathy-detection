@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Environments
+.venv/
+venv/
+env/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.claude/
+
+# Data is downloaded by `python -m src.data.download`
+data/raw/
+data/processed/
+
+# Per-experiment checkpoints are reproducible; only the deployed model is kept
+models/*.pt
+models/*.joblib
+!models/best_model.pt
+
+# Logs
+logs/
+*.log

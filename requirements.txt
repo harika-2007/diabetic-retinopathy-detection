@@ -1,0 +1,21 @@
+# Runtime: training, evaluation, API and dashboard.
+# For a CUDA build of PyTorch install torch/torchvision first, e.g.
+#   pip install torch==2.1.0 torchvision==0.16.0 --index-url https://download.pytorch.org/whl/cu121
+torch>=2.1,<2.6
+torchvision>=0.16,<0.21
+numpy>=1.24,<2
+pandas>=2.0
+scipy>=1.10
+scikit-learn>=1.3,<1.6
+joblib>=1.3
+opencv-python-headless>=4.8,<4.12
+PyWavelets>=1.4
+Pillow>=10.0
+pyarrow>=14
+requests>=2.31
+matplotlib>=3.7
+plotly>=5.18
+streamlit>=1.38,<2
+fastapi>=0.109
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
