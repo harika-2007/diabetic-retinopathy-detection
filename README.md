@@ -196,4 +196,4 @@ Code is MIT licensed ([LICENSE](LICENSE)). Contributions: see [CONTRIBUTING.md](
 
 ## Contact
 
-Ajay Kumar Mallameeda, Indian Institute of Technology Palakkad
+Harika Mallameeda, Madanapalle Institute of Technology and Science,Madanapalle.
