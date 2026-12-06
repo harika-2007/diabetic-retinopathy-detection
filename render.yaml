@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: diabetic-retinopathy-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: TORCH_NUM_THREADS
+        value: "1"
+      - key: CORS_ORIGINS
+        value: "*"

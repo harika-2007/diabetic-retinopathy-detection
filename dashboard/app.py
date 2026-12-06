@@ -8,14 +8,19 @@ loads ``models/best_model.pt`` for the live demo.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+import requests
 import streamlit as st
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -55,6 +60,55 @@ def load_predictor():
     from src.inference.predictor import Predictor
 
     return Predictor()
+
+
+def get_api_base_url() -> str:
+    """Return configured FastAPI backend URL from env or Streamlit secrets, or empty string."""
+    url = os.environ.get("API_BASE_URL", "").strip()
+    if not url:
+        try:
+            url = str(st.secrets.get("API_BASE_URL", "")).strip()
+        except Exception:
+            url = ""
+    return url.rstrip("/")
+
+
+def predict_via_api(api_url: str, data: bytes, filename: str, explain: bool = True) -> dict:
+    """Send an image upload to the FastAPI ``POST /predict`` endpoint."""
+    endpoint = f"{api_url}/predict"
+    try:
+        resp = requests.post(
+            endpoint,
+            params={"explain": "true" if explain else "false"},
+            files={"file": (filename, data, "application/octet-stream")},
+            timeout=90,
+        )
+    except requests.exceptions.Timeout as exc:
+        raise RuntimeError(
+            "The inference backend timed out. If it is hosted on a free-tier instance, "
+            "it may still be waking up—please try again in a few seconds."
+        ) from exc
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(f"Unable to reach the inference backend: {exc}") from exc
+
+    if resp.status_code != 200:
+        detail = ""
+        try:
+            detail = resp.json().get("detail", "")
+        except ValueError:
+            detail = resp.text[:300]
+        if resp.status_code == 503:
+            raise RuntimeError(f"Backend service is starting or model is unavailable ({detail or 'HTTP 503'}).")
+        raise RuntimeError(f"Backend returned HTTP {resp.status_code}: {detail or 'Prediction failed.'}")
+
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise RuntimeError("Backend returned an invalid JSON response.") from exc
+
+
+def _decode_b64_image(b64_str: str) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(b64_str)))
 
 
 def layout(fig: go.Figure, height: int = 360, **kw) -> go.Figure:
@@ -113,6 +167,10 @@ with st.sidebar:
     st.divider()
     st.caption(f"Deployed model: **{best['label']}**")
     st.caption(f"Results generated {summary['generated']} on {summary['environment']['device']}.")
+    if get_api_base_url():
+        st.caption("Inference backend: **Connected via API_BASE_URL**")
+    else:
+        st.caption("Inference backend: **Not configured**")
     st.warning("Research prototype. Not a medical device; not for clinical decisions.", icon="⚠️")
 
 
@@ -583,30 +641,69 @@ def page_try():
     st.markdown("Upload a retinal fundus photograph (JPEG or PNG). The model grades it and shows the Grad-CAM map.")
     st.warning("Research prototype trained on a few hundred images. It is not a medical device and must not "
                "be used to make clinical decisions.", icon="⚠️")
-    try:
-        predictor = load_predictor()
-    except FileNotFoundError as e:
-        st.error(str(e))
-        return
+
+    api_url = get_api_base_url()
+    allow_local = os.environ.get("DR_ALLOW_LOCAL_FALLBACK") == "1"
+    predictor = None
+    if not api_url:
+        if allow_local:
+            try:
+                predictor = load_predictor()
+            except FileNotFoundError as e:
+                st.error(str(e))
+                return
+        else:
+            st.error(
+                "Inference backend is unavailable: `API_BASE_URL` is not configured. "
+                "Set `API_BASE_URL` in your environment variables or Streamlit Secrets to connect to the FastAPI backend."
+            )
+            return
+
     samples = sorted((RESULTS / "gradcam").glob("*_image.jpg"))
     choice = st.selectbox("...or pick a test-set example", ["(none)"] + [s.name.replace("_image.jpg", "") for s in samples])
     upload = st.file_uploader("Fundus image", type=["jpg", "jpeg", "png", "bmp", "tif", "tiff"])
-    data = upload.getvalue() if upload else (
-        (RESULTS / "gradcam" / f"{choice}_image.jpg").read_bytes() if choice != "(none)" else None)
-    if data is None:
+    if upload:
+        data = upload.getvalue()
+        filename = upload.name or "upload.jpg"
+    elif choice != "(none)":
+        sample_path = RESULTS / "gradcam" / f"{choice}_image.jpg"
+        data = sample_path.read_bytes()
+        filename = sample_path.name
+    else:
         return
-    from src.inference.predictor import InvalidImageError
 
-    try:
-        res = predictor.predict(data, explain=True)
-    except InvalidImageError as e:
-        st.error(str(e))
+    if len(data) > 25 * 1024 * 1024:
+        st.error("Image is larger than the 25 MB upload limit.")
         return
+
+    if api_url:
+        try:
+            with st.spinner("Grading image via backend API (cold starts may take up to ~60s)..."):
+                res = predict_via_api(api_url, data, filename, explain=True)
+        except RuntimeError as e:
+            st.error(f"Backend error: {e}")
+            return
+        cropped_img = _decode_b64_image(res["cropped_png_base64"]) if res.get("cropped_png_base64") else Image.open(io.BytesIO(data))
+        heatmap_img = _decode_b64_image(res["heatmap_png_base64"]) if res.get("heatmap_png_base64") else None
+    else:
+        from src.inference.predictor import InvalidImageError
+
+        try:
+            res = predictor.predict(data, explain=True)
+        except InvalidImageError as e:
+            st.error(str(e))
+            return
+        cropped_img = res["cropped"]
+        heatmap_img = res["heatmap"]
+
     for w in res["warnings"]:
         st.error(w, icon="🚫")
     a, b, c = st.columns([1, 1, 1.2])
-    a.image(res["cropped"], caption="Preprocessed input", use_container_width=True)
-    b.image(res["heatmap"], caption="Grad-CAM for the predicted grade", use_container_width=True)
+    a.image(cropped_img, caption="Preprocessed input", use_container_width=True)
+    if heatmap_img is not None:
+        b.image(heatmap_img, caption="Grad-CAM for the predicted grade", use_container_width=True)
+    else:
+        b.info("Grad-CAM explanation unavailable for this response.")
     with c:
         tile(st, "Predicted grade", f"{res['grade']} - {res['label']}", f"{res['confidence']:.0%} confidence")
         st.metric("Probability of referable DR (grade 2+)", f"{res['referable_probability']:.0%}")

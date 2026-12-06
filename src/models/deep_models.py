@@ -103,20 +103,22 @@ class GradCAM:
         for a single normalised image tensor of shape ``(1, 3, H, W)``."""
         was_training = self.model.training
         self.model.eval()
-        with torch.enable_grad():
+        with torch.no_grad():
             fmap = self.model.forward_features(x)
-            fmap.retain_grad()
+        fmap = fmap.detach().requires_grad_(True)
+        with torch.enable_grad():
             logits = self.model.forward_head(fmap)
             if class_idx is None:
                 class_idx = int(logits.argmax(dim=1))
             self.model.zero_grad(set_to_none=True)
             logits[0, class_idx].backward()
         weights = fmap.grad.mean(dim=(2, 3), keepdim=True)
-        cam = F.relu((weights * fmap).sum(dim=1, keepdim=True)).detach()
+        cam = F.relu((weights * fmap.detach()).sum(dim=1, keepdim=True))
         cam = F.interpolate(cam.float(), size=x.shape[2:], mode="bilinear", align_corners=False)[0, 0]
         cam = cam - cam.min()
         cam = cam / cam.max().clamp_min(1e-8)
         probs = torch.softmax(logits.detach().float(), dim=1)[0].cpu().numpy()
+        self.model.zero_grad(set_to_none=True)
         self.model.train(was_training)
         return cam.cpu().numpy(), probs
 

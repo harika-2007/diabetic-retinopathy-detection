@@ -42,7 +42,17 @@ def test_predict(client, fundus):
 def test_predict_with_explanation(client, fundus):
     r = client.post("/predict?explain=true", files={"file": ("eye.jpg", _jpeg(fundus), "image/jpeg")})
     assert r.status_code == 200
-    assert len(r.json()["heatmap_png_base64"]) > 1000
+    body = r.json()
+    assert len(body["heatmap_png_base64"]) > 1000
+    assert len(body["cropped_png_base64"]) > 1000
+
+
+def test_cors_and_non_image_content_type(client):
+    r = client.get("/health", headers={"Origin": "https://example.streamlit.app"})
+    assert r.status_code == 200
+    assert r.headers.get("access-control-allow-origin") == "*"
+    bad = client.post("/predict", files={"file": ("note.txt", b"hello", "text/plain")})
+    assert bad.status_code == 400
 
 
 def test_non_fundus_image_is_flagged(client):

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gc
+import hashlib
 import io
 import os
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Union
 
@@ -32,8 +35,43 @@ class InvalidImageError(ValueError):
     """The upload could not be decoded as an image."""
 
 
+DEFAULT_MODEL_URL = (
+    "https://media.githubusercontent.com/media/harika-2007/diabetic-retinopathy-detection/"
+    "main/models/best_model.pt"
+)
+_LFS_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+
+
 def default_checkpoint() -> Path:
     return Path(os.environ.get("DR_MODEL_PATH", Path(Config.MODELS_DIR) / "best_model.pt"))
+
+
+def _ensure_real_checkpoint(path: Path) -> None:
+    """Download the real model binary if ``path`` is still a Git LFS pointer."""
+    if not path.exists() or path.stat().st_size >= 4096:
+        return
+    raw = path.read_bytes()
+    if not raw.startswith(_LFS_PREFIX):
+        return
+    expected_sha256 = None
+    for line in raw.decode("utf-8", errors="ignore").splitlines():
+        if line.startswith("oid sha256:"):
+            expected_sha256 = line.split(":", 1)[1].strip().lower()
+            break
+    url = os.environ.get("DR_MODEL_URL", DEFAULT_MODEL_URL)
+    tmp_path = path.with_suffix(path.suffix + ".downloading")
+    try:
+        urllib.request.urlretrieve(url, tmp_path)
+        if expected_sha256:
+            digest = hashlib.sha256(tmp_path.read_bytes()).hexdigest().lower()
+            if digest != expected_sha256:
+                raise RuntimeError(f"Downloaded checkpoint SHA-256 mismatch: {digest} != {expected_sha256}")
+        tmp_path.replace(path)
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Checkpoint {path} is a Git LFS pointer and automatic download from {url} failed: {exc}"
+        ) from exc
 
 
 def to_rgb_array(image: ImageInput) -> np.ndarray:
@@ -79,6 +117,7 @@ class Predictor:
         if not path.exists():
             raise FileNotFoundError(
                 f"Model checkpoint not found: {path}. Train one with `python -m src.pipeline`.")
+        _ensure_real_checkpoint(path)
         ckpt = torch.load(path, map_location="cpu")
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         # A checkpoint holds either one model or a cross-validation ensemble.
@@ -87,6 +126,7 @@ class Predictor:
         for state in states:
             model = build_model(ckpt["arch"], num_classes=len(ckpt["class_names"]), pretrained=False)
             model.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in state.items()})
+            model.requires_grad_(False)
             self.models.append(model.to(self.device).eval())
         self.arch = ckpt["arch"]
         self.name = ckpt.get("name", path.stem)
@@ -96,6 +136,8 @@ class Predictor:
         self.std = torch.tensor(ckpt["std"]).view(1, 3, 1, 1)
         self.checkpoint = path
         self._cams = [GradCAM(m) for m in self.models]
+        del ckpt, states
+        gc.collect()
 
     def info(self) -> Dict[str, Any]:
         return {"name": self.name, "architecture": self.arch, "ensemble_size": len(self.models),
